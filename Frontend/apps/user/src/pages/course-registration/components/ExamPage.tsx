@@ -1,0 +1,1283 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, Text, Card, Loader, Radio, Checkbox, Textarea, TextInput, Stack, Group, Badge, Modal } from '@mantine/core';
+import { Notifications } from '@mantine/notifications';
+import { Clock, CheckCircle, XCircle, ArrowLeft } from '@phosphor-icons/react';
+import { registerExam, startExam, submitAnswer, submitExam, getExamAttempt, getExam, getQuestion, getUserAttempts, type ExamAttempt, type Exam, type Question } from '../../../api/exam';
+import { getRegistrationRecord } from '../../../api/registration';
+
+interface UserAnswers {
+  [questionId: number]: string | string[];
+}
+
+interface ExamPageProps {
+  examId: number;
+  registrationRecordId?: number; // 报名记录ID，用于考试完成后更新状态
+  onExamComplete?: () => void; // 考试完成回调
+  processOrder?: string[]; // 流程顺序，如：["exam", "payment"] 或 ["payment", "exam"]
+  isPaid?: boolean; // 是否需要支付
+}
+
+export function ExamPage({ examId, registrationRecordId, onExamComplete, processOrder, isPaid }: ExamPageProps) {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const viewResult = searchParams.get('viewResult') === 'true'; // 是否查看结果
+  const attemptIdParam = searchParams.get('attemptId'); // 要查看的考试记录ID
+  const isRetake = searchParams.get('retake') === 'true'; // 是否重考
+  
+  const [loading, setLoading] = useState(true);
+  const [examAttempt, setExamAttempt] = useState<ExamAttempt | null>(null);
+  const [exam, setExam] = useState<Exam | null>(null);
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [questionScores, setQuestionScores] = useState<Record<number, number>>({}); // 题目ID -> 分值
+  const [userAnswers, setUserAnswers] = useState<UserAnswers>({});
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  const [timeRemaining, setTimeRemaining] = useState<number>(0); // 秒数
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [examFinished, setExamFinished] = useState(false);
+  const [showQuestions, setShowQuestions] = useState(false); // 是否显示题目详情
+  const [userId, setUserId] = useState<number | undefined>(undefined); // 用户ID，用于请求头（优先使用）
+  const [userEmail, setUserEmail] = useState<string | undefined>(undefined); // 用户邮箱，用于请求头（备用）
+  const [isRetakeNotAllowed, setIsRetakeNotAllowed] = useState(false); // 是否不允许重考
+  
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countdownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSubmitRef = useRef<boolean>(false); // 标记是否已经自动交卷，避免重复提交
+  const timeInitializedRef = useRef<boolean>(false); // 标记倒计时是否已初始化
+
+  // 获取用户信息（从报名记录中）
+  useEffect(() => {
+    const fetchUserInfo = async () => {
+      if (registrationRecordId) {
+        try {
+          const record = await getRegistrationRecord(registrationRecordId);
+          // 优先使用 userId
+          if (record.userId) {
+            setUserId(record.userId);
+          }
+          // 如果没有 userId，使用 email 作为备用
+          if (record.email) {
+            setUserEmail(record.email);
+          }
+        } catch (error) {
+          // 获取失败不影响考试流程，继续执行
+        }
+      }
+    };
+    
+    fetchUserInfo();
+  }, [registrationRecordId]);
+
+  // 初始化考试（使用 office 版本的完整逻辑，但修改通知使用 Notifications.show）
+  useEffect(() => {
+    const initExam = async () => {
+      if (!examId) {
+        Notifications.show({
+          title: '错误',
+          message: '缺少考试ID',
+          color: 'red',
+        });
+        return;
+      }
+
+      try {
+        setLoading(true);
+        timeInitializedRef.current = false;
+        autoSubmitRef.current = false;
+        
+        let currentUserId: number | undefined = userId;
+        let currentUserEmail: string | undefined = userEmail;
+        
+        if ((!currentUserId && !currentUserEmail) && registrationRecordId) {
+          try {
+            const record = await getRegistrationRecord(registrationRecordId);
+            if (record.userId) {
+              currentUserId = record.userId;
+              setUserId(record.userId);
+            }
+            if (record.email) {
+              currentUserEmail = record.email;
+              setUserEmail(record.email);
+            }
+          } catch (error) {
+            // 获取失败不影响考试流程
+          }
+        }
+        
+        const examData = await getExam(examId);
+        setExam(examData);
+        
+        // 如果是查看结果模式，加载已完成的考试记录
+        if (viewResult && attemptIdParam) {
+          const attemptId = parseInt(attemptIdParam);
+          const completedAttempt = await getExamAttempt(attemptId);
+          setExamAttempt(completedAttempt);
+          setExamFinished(true);
+          
+          let questionsLoaded = false;
+          if (completedAttempt.questionsSnapshot) {
+            try {
+              const snapshotStr = completedAttempt.questionsSnapshot.trim();
+              
+              if (snapshotStr !== '{}' && snapshotStr !== 'null' && snapshotStr !== '') {
+                const snapshot = JSON.parse(snapshotStr);
+                
+                if (snapshot && snapshot.questions && Array.isArray(snapshot.questions) && snapshot.questions.length > 0) {
+                  setQuestions(snapshot.questions);
+                  const scores: Record<number, number> = {};
+                  snapshot.questions.forEach((q: Question) => {
+                    scores[q.id] = q.scoreDefault || 1;
+                  });
+                  setQuestionScores(scores);
+                  questionsLoaded = true;
+                }
+              }
+            } catch (error) {
+              // 解析题目快照失败
+            }
+          }
+          
+          if (!questionsLoaded && examData.examMode === 0) {
+            try {
+              const questionIds: number[] = [];
+              const scores: Record<number, number> = {};
+              
+              if (examData.sections) {
+                for (const section of examData.sections) {
+                  if (section.rules) {
+                    for (const rule of section.rules) {
+                      if (rule.ruleType === 0 && rule.questionId) {
+                        questionIds.push(rule.questionId);
+                        scores[rule.questionId] = rule.scorePerQuestion;
+                      }
+                    }
+                  }
+                }
+              }
+              
+              if (questionIds.length > 0) {
+                const questionPromises = questionIds.map(id => getQuestion(id));
+                const questionResults = await Promise.allSettled(questionPromises);
+                const loadedQuestions: Question[] = [];
+                
+                questionResults.forEach((result) => {
+                  if (result.status === 'fulfilled') {
+                    loadedQuestions.push(result.value);
+                  }
+                });
+                
+                if (loadedQuestions.length > 0) {
+                  const validScores: Record<number, number> = {};
+                  loadedQuestions.forEach(q => {
+                    if (scores[q.id]) {
+                      validScores[q.id] = scores[q.id];
+                    }
+                  });
+                  setQuestions(loadedQuestions);
+                  setQuestionScores(validScores);
+                  questionsLoaded = true;
+                }
+              }
+            } catch (error) {
+              // 从试卷规则加载题目失败
+            }
+          }
+          
+          if (completedAttempt.userAnswers) {
+            try {
+              const savedAnswers = JSON.parse(completedAttempt.userAnswers);
+              setUserAnswers(savedAnswers);
+            } catch (error) {
+              // 解析已保存答案失败
+            }
+          }
+          
+          setLoading(false);
+          return;
+        }
+        
+        // 如果是重考，先尝试报名
+        if (isRetake) {
+          try {
+            await registerExam(examId);
+          } catch (error: any) {
+            const errorCode = error.response?.data?.code;
+            const errorMessage = error.message || '';
+            const isDuplicateError = errorCode === 409 || 
+                                     errorMessage.includes('Duplicate entry') || 
+                                     errorMessage.includes('uk_user_exam');
+            
+            if (!isDuplicateError) {
+              throw error;
+            }
+          }
+        } else {
+          // 先尝试报名
+          try {
+            await registerExam(examId);
+          } catch (error: any) {
+            const errorCode = error.response?.data?.code;
+            const errorMessage = error.message || '';
+            const isDuplicateError = errorCode === 409 || 
+                                     errorMessage.includes('Duplicate entry') || 
+                                     errorMessage.includes('uk_user_exam');
+            
+            if (!isDuplicateError) {
+              throw error;
+            }
+          }
+        }
+        
+        // 根据考试模式处理题目
+        let questionsLoaded = false;
+        if (examData.examMode === 0) {
+          const questionIds: number[] = [];
+          const scores: Record<number, number> = {};
+          
+          if (examData.sections) {
+            for (const section of examData.sections) {
+              if (section.rules) {
+                for (const rule of section.rules) {
+                  if (rule.ruleType === 0 && rule.questionId) {
+                    questionIds.push(rule.questionId);
+                    scores[rule.questionId] = rule.scorePerQuestion;
+                  }
+                }
+              }
+            }
+          }
+          
+          if (questionIds.length === 0) {
+            throw new Error('试卷中未找到固定题，请检查试卷配置或联系管理员');
+          }
+          
+          const questionPromises = questionIds.map(id => getQuestion(id));
+          const questionResults = await Promise.allSettled(questionPromises);
+          const loadedQuestions: Question[] = [];
+          const failedQuestions: number[] = [];
+          
+          questionResults.forEach((result, index) => {
+            if (result.status === 'fulfilled') {
+              loadedQuestions.push(result.value);
+            } else {
+              failedQuestions.push(questionIds[index]);
+            }
+          });
+          
+          if (loadedQuestions.length === 0) {
+            throw new Error(`未能加载任何题目。失败的题目ID: ${failedQuestions.join(', ')}，请检查题目是否存在或联系管理员`);
+          }
+          
+          if (failedQuestions.length > 0) {
+          }
+          
+          setQuestions(loadedQuestions);
+          setQuestionScores(scores);
+          questionsLoaded = true;
+        }
+        
+        // 开始考试
+        let attempt: ExamAttempt;
+        try {
+          attempt = await startExam(examId);
+          setExamAttempt(attempt);
+        } catch (error: any) {
+          const errorCode = error.response?.status || error.response?.data?.code;
+          const errorMessage = error.response?.data?.message || error.message || '';
+          
+          if (errorCode === 403 || errorMessage.includes('没有权限') || errorMessage.includes('不允许') || errorMessage.includes('已参加')) {
+            try {
+              const userAttempts = await getUserAttempts(examId);
+              const completedAttempt = userAttempts.find(a => a.status === 1);
+              
+              if (completedAttempt) {
+                const loadedAttempt = await getExamAttempt(completedAttempt.id);
+                setExamAttempt(loadedAttempt);
+                setExamFinished(true);
+                setIsRetakeNotAllowed(true);
+                
+                if (loadedAttempt.questionsSnapshot) {
+                  try {
+                    const snapshotStr = loadedAttempt.questionsSnapshot.trim();
+                    if (snapshotStr && snapshotStr !== '{}' && snapshotStr !== 'null' && snapshotStr !== '') {
+                      const snapshot = JSON.parse(snapshotStr);
+                      if (snapshot && snapshot.questions && Array.isArray(snapshot.questions) && snapshot.questions.length > 0) {
+                        setQuestions(snapshot.questions);
+                        const scores: Record<number, number> = {};
+                        snapshot.questions.forEach((q: Question) => {
+                          scores[q.id] = q.scoreDefault || 1;
+                        });
+                        setQuestionScores(scores);
+                      }
+                    }
+                  } catch (e) {
+                    // 解析题目快照失败
+                  }
+                }
+                
+                if (loadedAttempt.userAnswers) {
+                  try {
+                    const savedAnswers = JSON.parse(loadedAttempt.userAnswers);
+                    setUserAnswers(savedAnswers);
+                  } catch (e) {
+                    // 解析用户答案失败
+                  }
+                }
+                
+                setLoading(false);
+                return;
+              } else {
+                throw new Error('您已有考试记录，但未找到已完成的考试记录');
+              }
+            } catch (queryError: any) {
+              throw error;
+            }
+          } else {
+            throw error;
+          }
+        }
+        
+        // 如果是随机题目模式，从 questionsSnapshot 中解析题目
+        if (examData.examMode !== 0 && attempt.questionsSnapshot) {
+          try {
+            const snapshotStr = attempt.questionsSnapshot.trim();
+            
+            if (snapshotStr === '{}' || snapshotStr === 'null' || snapshotStr === '' || snapshotStr === 'null') {
+              // 题目快照为空，尝试从试卷规则加载
+              if (examData.sections && examData.sections.length > 0) {
+                const questionIds: number[] = [];
+                const scores: Record<number, number> = {};
+                
+                for (const section of examData.sections) {
+                  if (section.rules) {
+                    for (const rule of section.rules) {
+                      if (rule.ruleType === 0 && rule.questionId) {
+                        questionIds.push(rule.questionId);
+                        scores[rule.questionId] = rule.scorePerQuestion;
+                      }
+                    }
+                  }
+                }
+                
+                if (questionIds.length > 0) {
+                  const questionPromises = questionIds.map(id => getQuestion(id));
+                  const questionResults = await Promise.allSettled(questionPromises);
+                  const loadedQuestions: Question[] = [];
+                  const failedQuestions: number[] = [];
+                  
+                  questionResults.forEach((result, index) => {
+                    if (result.status === 'fulfilled') {
+                      loadedQuestions.push(result.value);
+                    } else {
+                      failedQuestions.push(questionIds[index]);
+                    }
+                  });
+                  
+                  if (loadedQuestions.length > 0) {
+                    const validScores: Record<number, number> = {};
+                    loadedQuestions.forEach(q => {
+                      if (scores[q.id]) {
+                        validScores[q.id] = scores[q.id];
+                      }
+                    });
+                    setQuestions(loadedQuestions);
+                    setQuestionScores(validScores);
+                    questionsLoaded = true;
+                    
+                    if (failedQuestions.length > 0) {
+                      Notifications.show({
+                        title: '警告',
+                        message: `题目快照为空，已从试卷规则加载${loadedQuestions.length}个题目，${failedQuestions.length}个题目加载失败`,
+                        color: 'yellow',
+                      });
+                    }
+                  } else {
+                    throw new Error(`无法从试卷规则加载题目。失败的题目ID: ${failedQuestions.join(', ')}，请检查题目是否存在或联系管理员`);
+                  }
+                } else {
+                  throw new Error('题目快照为空，且试卷规则中没有固定题，请联系管理员配置题目');
+                }
+              } else {
+                throw new Error('题目快照为空，且试卷没有配置规则，请联系管理员配置题目');
+              }
+            } else {
+              // 正常解析快照
+              const snapshot = JSON.parse(snapshotStr);
+              
+              if (snapshot && snapshot.questions && Array.isArray(snapshot.questions) && snapshot.questions.length > 0) {
+                setQuestions(snapshot.questions);
+                const scores: Record<number, number> = {};
+                snapshot.questions.forEach((q: Question) => {
+                  scores[q.id] = q.scoreDefault || 1;
+                });
+                setQuestionScores(scores);
+                questionsLoaded = true;
+              } else {
+                // 如果快照中没有题目，尝试从试卷规则加载
+                if (examData.sections && examData.sections.length > 0) {
+                  const questionIds: number[] = [];
+                  const scores: Record<number, number> = {};
+                  
+                  for (const section of examData.sections) {
+                    if (section.rules) {
+                      for (const rule of section.rules) {
+                        if (rule.ruleType === 0 && rule.questionId) {
+                          questionIds.push(rule.questionId);
+                          scores[rule.questionId] = rule.scorePerQuestion;
+                        }
+                      }
+                    }
+                  }
+                  
+                  if (questionIds.length > 0) {
+                    const questionPromises = questionIds.map(id => getQuestion(id));
+                    const questionResults = await Promise.allSettled(questionPromises);
+                    const loadedQuestions: Question[] = [];
+                    const failedQuestions: number[] = [];
+                    
+                    questionResults.forEach((result, index) => {
+                      if (result.status === 'fulfilled') {
+                        loadedQuestions.push(result.value);
+                      } else {
+                        failedQuestions.push(questionIds[index]);
+                      }
+                    });
+                    
+                    if (loadedQuestions.length > 0) {
+                      const validScores: Record<number, number> = {};
+                      loadedQuestions.forEach(q => {
+                        if (scores[q.id]) {
+                          validScores[q.id] = scores[q.id];
+                        }
+                      });
+                      setQuestions(loadedQuestions);
+                      setQuestionScores(validScores);
+                      questionsLoaded = true;
+                      
+                      if (failedQuestions.length > 0) {
+                        Notifications.show({
+                          title: '警告',
+                          message: `题目快照中没有题目，已从试卷规则加载${loadedQuestions.length}个题目，${failedQuestions.length}个题目加载失败`,
+                          color: 'yellow',
+                        });
+                      }
+                    } else {
+                      throw new Error(`题目快照中没有题目，且无法从试卷规则加载题目。失败的题目ID: ${failedQuestions.join(', ')}，请联系管理员`);
+                    }
+                  } else {
+                    throw new Error('题目快照中没有题目，且试卷规则中没有固定题，请联系管理员配置题目');
+                  }
+                } else {
+                  throw new Error('题目快照中没有题目，请联系管理员检查试卷配置');
+                }
+              }
+            }
+          } catch (error) {
+            throw new Error('解析题目快照失败: ' + (error instanceof Error ? error.message : String(error)));
+          }
+        }
+        
+        if (!viewResult && !questionsLoaded) {
+          throw new Error('未能加载任何题目，请检查试卷配置或联系管理员');
+        }
+        
+        // 如果有已保存的答案，恢复答案
+        if (attempt.userAnswers) {
+          try {
+            const savedAnswers = JSON.parse(attempt.userAnswers);
+            setUserAnswers(savedAnswers);
+          } catch (error) {
+            // 解析已保存答案失败
+          }
+        }
+        
+        // 前端倒计时管理
+        if (examData && attempt && !viewResult && !examFinished) {
+          const storageKey = `exam_start_time_${attempt.id}`;
+          const existingStartTime = localStorage.getItem(storageKey);
+          if (existingStartTime) {
+            localStorage.removeItem(storageKey);
+          }
+          
+          localStorage.setItem(storageKey, Date.now().toString());
+          
+          const durationMinutes = examData.durationMinutes ?? 60;
+          const durationSeconds = durationMinutes * 60;
+          
+          if (durationSeconds > 0 && !isNaN(durationSeconds)) {
+            setTimeRemaining(durationSeconds);
+            timeInitializedRef.current = true;
+          } else {
+            setTimeRemaining(60 * 60);
+            timeInitializedRef.current = true;
+          }
+        }
+      } catch (error: any) {
+        Notifications.show({
+          title: '错误',
+          message: error.message || '初始化考试失败',
+          color: 'red',
+        });
+      } finally {
+        setLoading(false);
+      }
+    };
+    
+    initExam();
+  }, [examId, viewResult, attemptIdParam, isRetake, registrationRecordId, userId, userEmail]);
+
+  // 交卷
+  const handleSubmitExam = useCallback(async () => {
+    if (!examAttempt || isSubmitting) return;
+    
+    if (questions.length === 0) {
+      Notifications.show({
+        title: '错误',
+        message: '没有题目，无法交卷',
+        color: 'red',
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      
+      if (Object.keys(userAnswers).length > 0) {
+        try {
+          await submitAnswer(examAttempt.id, userAnswers);
+        } catch (error) {
+          // 即使保存失败，也继续交卷流程
+        }
+      }
+      
+      const result = await submitExam(examAttempt.id);
+      setExamAttempt(result);
+      setExamFinished(true);
+      setShowSubmitModal(false);
+    } catch (error: any) {
+      Notifications.show({
+        title: '错误',
+        message: error.message || '交卷失败',
+        color: 'red',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [examAttempt, isSubmitting, questions.length, userAnswers]);
+
+  // 前端倒计时管理
+  useEffect(() => {
+    if (examFinished) {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+      return;
+    }
+    
+    if (timeRemaining === 0 && !timeInitializedRef.current) {
+      return;
+    }
+    
+    if (timeRemaining <= 0 && timeInitializedRef.current) {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+      if (examAttempt && 
+          (examAttempt.status === 0 || examAttempt.status === 5) && 
+          !autoSubmitRef.current) {
+        autoSubmitRef.current = true;
+        handleSubmitExam().catch(() => {
+          autoSubmitRef.current = false;
+        });
+      }
+      return;
+    }
+
+    countdownTimerRef.current = setInterval(() => {
+      setTimeRemaining((prev) => {
+        if (prev <= 1) {
+          if (countdownTimerRef.current) {
+            clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+          }
+          if (examAttempt && 
+              (examAttempt.status === 0 || examAttempt.status === 5) && 
+              !autoSubmitRef.current) {
+            autoSubmitRef.current = true;
+            handleSubmitExam().catch(() => {
+              autoSubmitRef.current = false;
+            });
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      if (countdownTimerRef.current) {
+        clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+    };
+  }, [timeRemaining, examFinished, examAttempt, handleSubmitExam]);
+
+  // 页面卸载时清理 localStorage
+  useEffect(() => {
+    return () => {
+      if (examAttempt) {
+        const storageKey = `exam_start_time_${examAttempt.id}`;
+        localStorage.removeItem(storageKey);
+      }
+    };
+  }, [examAttempt]);
+
+  // 格式化时间
+  const formatTime = (seconds: number): string => {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    
+    if (hours > 0) {
+      return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+    }
+    return `${minutes}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  // 保存答案（防抖）
+  const saveAnswer = async (questionId: number, answer: string | string[]) => {
+    if (!examAttempt) return;
+
+    const newAnswers = { ...userAnswers, [questionId]: answer };
+    setUserAnswers(newAnswers);
+
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+    }
+
+    saveTimerRef.current = setTimeout(async () => {
+      try {
+        await submitAnswer(examAttempt.id, { [questionId]: answer });
+      } catch (error) {
+        // 保存答案失败
+      }
+    }, 1000);
+  };
+
+  // 处理答案变化
+  const handleAnswerChange = (questionId: number, answer: string | string[]) => {
+    saveAnswer(questionId, answer);
+  };
+
+  // 处理单选题
+  const handleSingleChoice = (questionId: number, value: string) => {
+    handleAnswerChange(questionId, value);
+  };
+
+  // 处理多选题
+  const handleMultipleChoice = (questionId: number, option: string, checked: boolean) => {
+    const currentAnswer = (userAnswers[questionId] as string[]) || [];
+    let newAnswer: string[];
+    if (checked) {
+      newAnswer = [...currentAnswer, option];
+    } else {
+      newAnswer = currentAnswer.filter((a) => a !== option);
+    }
+    handleAnswerChange(questionId, newAnswer);
+  };
+
+  // 处理判断题
+  const handleTrueFalse = (questionId: number, value: string) => {
+    handleAnswerChange(questionId, value);
+  };
+
+  // 处理填空题
+  const handleFillBlank = (questionId: number, value: string) => {
+    const answers = value.split(',').map((a) => a.trim());
+    handleAnswerChange(questionId, answers);
+  };
+
+  // 处理简答题
+  const handleEssay = (questionId: number, value: string) => {
+    handleAnswerChange(questionId, value);
+  };
+
+  // 渲染题目
+  const renderQuestion = (question: Question) => {
+    const currentAnswer = userAnswers[question.id];
+
+    switch (question.type) {
+      case 0: // 单选题
+        let singleOptions: string[] = [];
+        if (Array.isArray(question.options)) {
+          singleOptions = question.options.map((opt: any) => 
+            typeof opt === 'string' ? opt : (opt.content || String(opt))
+          );
+        } else if (typeof question.options === 'string') {
+          try {
+            const parsed = JSON.parse(question.options);
+            if (Array.isArray(parsed)) {
+              singleOptions = parsed.map((opt: any) => 
+                typeof opt === 'string' ? opt : (opt.content || String(opt))
+              );
+            }
+          } catch (e) {
+            // 解析单选题选项失败
+          }
+        }
+        
+        return (
+          <Radio.Group
+            value={currentAnswer as string}
+            onChange={(value) => handleSingleChoice(question.id, value)}
+          >
+            <Stack gap="sm">
+              {singleOptions.map((option, optIndex) => (
+                <Radio key={optIndex} value={option} label={option} />
+              ))}
+            </Stack>
+          </Radio.Group>
+        );
+
+      case 1: // 多选题
+        const multiAnswer = (currentAnswer as string[]) || [];
+        let multiOptions: string[] = [];
+        if (Array.isArray(question.options)) {
+          multiOptions = question.options.map((opt: any) => 
+            typeof opt === 'string' ? opt : (opt.content || String(opt))
+          );
+        } else if (typeof question.options === 'string') {
+          try {
+            const parsed = JSON.parse(question.options);
+            if (Array.isArray(parsed)) {
+              multiOptions = parsed.map((opt: any) => 
+                typeof opt === 'string' ? opt : (opt.content || String(opt))
+              );
+            }
+          } catch (e) {
+            // 解析多选题选项失败
+          }
+        }
+        
+        return (
+          <Stack gap="sm">
+            {multiOptions.map((option, optIndex) => (
+              <Checkbox
+                key={optIndex}
+                value={option}
+                label={option}
+                checked={multiAnswer.includes(option)}
+                onChange={(e) => handleMultipleChoice(question.id, option, e.currentTarget.checked)}
+              />
+            ))}
+          </Stack>
+        );
+
+      case 2: // 判断题
+        return (
+          <Radio.Group
+            value={currentAnswer as string}
+            onChange={(value) => handleTrueFalse(question.id, value)}
+          >
+            <Stack gap="sm">
+              <Radio value="正确" label="正确" />
+              <Radio value="错误" label="错误" />
+            </Stack>
+          </Radio.Group>
+        );
+
+      case 3: // 填空题
+        const fillAnswer = Array.isArray(currentAnswer) 
+          ? currentAnswer.join(',') 
+          : (currentAnswer as string) || '';
+        return (
+          <TextInput
+            value={fillAnswer}
+            onChange={(e) => handleFillBlank(question.id, e.target.value)}
+            placeholder="请输入答案，多个答案用逗号分隔"
+          />
+        );
+
+      case 4: // 简答题
+        return (
+          <Textarea
+            value={(currentAnswer as string) || ''}
+            onChange={(e) => handleEssay(question.id, e.target.value)}
+            placeholder="请输入答案"
+            rows={6}
+          />
+        );
+
+      default:
+        return <Text>不支持的题型</Text>;
+    }
+  };
+
+  // 提取正确答案
+  const extractCorrectAnswer = (question: Question): string | null => {
+    if ((question as any).correctAnswer) {
+      return (question as any).correctAnswer;
+    }
+    
+    if (!question.options) return null;
+    
+    try {
+      let options: any;
+      if (typeof question.options === 'string') {
+        options = JSON.parse(question.options);
+      } else {
+        options = question.options;
+      }
+      
+      switch (question.type) {
+        case 0: // 单选题
+        case 2: // 判断题
+          if (Array.isArray(options)) {
+            const correct = options.find((opt: any) => {
+              if (typeof opt === 'object' && opt !== null) {
+                return opt.is_answer === 1 || opt.is_answer === true;
+              }
+              return false;
+            });
+            return correct ? correct.content : null;
+          }
+          break;
+        case 1: // 多选题
+          if (Array.isArray(options)) {
+            const corrects = options
+              .filter((opt: any) => {
+                if (typeof opt === 'object' && opt !== null) {
+                  return opt.is_answer === 1 || opt.is_answer === true;
+                }
+                return false;
+              })
+              .map((opt: any) => opt.content);
+            return corrects.length > 0 ? corrects.join(', ') : null;
+          }
+          break;
+        case 3: // 填空题
+          if (typeof options === 'object' && options !== null && !Array.isArray(options)) {
+            if (options.blanks && Array.isArray(options.blanks)) {
+              return options.blanks.join(', ');
+            }
+          }
+          break;
+        case 4: // 简答题
+          return null;
+      }
+    } catch (e) {
+      // 提取正确答案失败
+    }
+    
+    return null;
+  };
+
+  // 格式化用户答案显示
+  const formatUserAnswer = (userAnswer: string | string[] | undefined): string => {
+    if (userAnswer === undefined || userAnswer === null) {
+      return '未作答';
+    }
+    
+    if (Array.isArray(userAnswer)) {
+      return userAnswer.join(', ');
+    }
+    
+    return String(userAnswer);
+  };
+
+  // 判断答案是否正确
+  const checkAnswerCorrect = (
+    userAnswer: string | string[] | undefined,
+    correctAnswer: string | null,
+    questionType: number
+  ): boolean => {
+    if (!correctAnswer || userAnswer === undefined || userAnswer === null) {
+      return false;
+    }
+    
+    const userAnswerStr = Array.isArray(userAnswer) 
+      ? userAnswer.sort().join(', ')
+      : String(userAnswer).trim();
+    const correctAnswerStr = correctAnswer.trim();
+    
+    if (questionType === 1) {
+      const userParts = userAnswerStr.split(',').map(s => s.trim()).sort();
+      const correctParts = correctAnswerStr.split(',').map(s => s.trim()).sort();
+      return userParts.length === correctParts.length &&
+             userParts.every((val, idx) => val === correctParts[idx]);
+    }
+    
+    return userAnswerStr === correctAnswerStr;
+  };
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-white">
+        <Loader size="lg" />
+        <Text className="mt-4 text-gray-600">加载中...</Text>
+      </div>
+    );
+  }
+
+  const isViewingResult = (viewResult && examAttempt && examAttempt.status === 1) || 
+                          (examFinished && examAttempt && examAttempt.status === 1 && examAttempt.finishedAt);
+  
+  const needsPaymentAfterExam = isPaid && processOrder && 
+                                processOrder.indexOf('exam') >= 0 && 
+                                processOrder.indexOf('payment') > processOrder.indexOf('exam');
+  
+  if (!examAttempt || !exam) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-white p-4">
+        <Text className="mb-4 text-red-600" size="lg" fw={600}>未找到考试信息</Text>
+        <Button className="mt-4" onClick={() => navigate(-1)}>返回</Button>
+      </div>
+    );
+  }
+
+  if (!isViewingResult && questions.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen bg-white p-4">
+        <Text className="mb-4 text-red-600" size="lg" fw={600}>未找到考试题目</Text>
+        <Button className="mt-4" onClick={() => navigate(-1)}>返回</Button>
+      </div>
+    );
+  }
+
+  const currentQuestion = questions.length > 0 ? questions[currentQuestionIndex] : null;
+
+  // 如果正在查看结果，显示结果页面（完整逻辑参考 office 版本）
+  if (isViewingResult) {
+    return (
+      <div className="min-h-screen bg-gray-50">
+        <div className="max-w-6xl mx-auto px-6 py-6">
+          <Card shadow="sm" padding="md" radius="md" withBorder className="mb-4">
+            <div className="flex items-center justify-between mb-6">
+              <Button
+                variant="subtle"
+                onClick={() => navigate(-1)}
+                leftSection={<ArrowLeft className="w-4 h-4" />}
+              >
+                返回
+              </Button>
+            </div>
+            
+            <div className="text-center mb-4">
+              <Text size="xl" fw={600} className="mb-3">考试结果</Text>
+              {isRetakeNotAllowed && (
+                <div className="mb-4 p-3 bg-orange-50 border border-orange-200 rounded-lg">
+                  <Text size="sm" c="orange" fw={500}>
+                    提示：您已完成此考试，系统不允许重考
+                  </Text>
+                </div>
+              )}
+              <div className="flex items-center justify-center gap-6 mb-3">
+                <div>
+                  <Text size="sm" c="dimmed">得分</Text>
+                  <Text size="2xl" fw={700} c={examAttempt.isPassed ? 'green' : 'red'}>
+                    {examAttempt.totalScore?.toFixed(2) || '0'} 分
+                  </Text>
+                </div>
+                <div>
+                  <Text size="sm" c="dimmed">总分</Text>
+                  <Text size="2xl" fw={700}>
+                    {exam?.totalScore || 100} 分
+                  </Text>
+                </div>
+                <div>
+                  <Text size="sm" c="dimmed">及格分</Text>
+                  <Text size="2xl" fw={700}>
+                    {exam?.passingScore || 60} 分
+                  </Text>
+                </div>
+              </div>
+              <div className="flex items-center justify-center gap-2">
+                {examAttempt.isPassed ? (
+                  <>
+                    <CheckCircle className="w-6 h-6 text-green-500" />
+                    <Text size="lg" fw={500} c="green">考试通过</Text>
+                  </>
+                ) : (
+                  <>
+                    <XCircle className="w-6 h-6 text-red-500" />
+                    <Text size="lg" fw={500} c="red">考试未通过</Text>
+                  </>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {!showQuestions && (
+            <Card shadow="sm" padding="md" radius="md" withBorder className="mb-4">
+              <div className="text-center py-6">
+                {questions.length > 0 && (
+                  <>
+                    <Text size="md" fw={500} className="mb-3">查看试卷详情</Text>
+                    <Button
+                      size="md"
+                      onClick={() => setShowQuestions(true)}
+                      className="mb-3"
+                    >
+                      查看试卷
+                    </Button>
+                  </>
+                )}
+                {needsPaymentAfterExam && (
+                  <div className="mt-4">
+                    <Button
+                      size="lg"
+                      color="blue"
+                      onClick={() => {
+                        if (onExamComplete) {
+                          onExamComplete();
+                        }
+                      }}
+                    >
+                      下一步：前往支付
+                    </Button>
+                  </div>
+                )}
+                {!needsPaymentAfterExam && (
+                  <div className="mt-4">
+                    <Button
+                      size="lg"
+                      variant="light"
+                      onClick={() => {
+                        if (onExamComplete) {
+                          onExamComplete();
+                        }
+                      }}
+                    >
+                      完成
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </Card>
+          )}
+
+          {showQuestions && questions.length > 0 && (
+            <Card shadow="sm" padding="md" radius="md" withBorder>
+              <div className="max-h-[calc(100vh-400px)] overflow-y-auto pr-2">
+                <div className="space-y-3">
+                  {questions.map((question, index) => {
+                    const userAnswer = userAnswers[question.id];
+                    const score = questionScores[question.id] || question.scoreDefault || 1;
+                    const correctAnswer = extractCorrectAnswer(question);
+                    const isCorrect = checkAnswerCorrect(userAnswer, correctAnswer, question.type);
+                    
+                    return (
+                      <div key={question.id} className="pb-3 border-b border-gray-200 last:border-b-0">
+                        <Stack gap="sm">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge size="md" variant="light">第 {index + 1} 题</Badge>
+                            <Badge size="md" color="blue" variant="light">
+                              {question.type === 0 && '单选题'}
+                              {question.type === 1 && '多选题'}
+                              {question.type === 2 && '判断题'}
+                              {question.type === 3 && '填空题'}
+                              {question.type === 4 && '简答题'}
+                            </Badge>
+                            <Badge size="md" color="gray" variant="light">{score} 分</Badge>
+                            {correctAnswer !== null && (
+                              <Badge size="md" color={isCorrect ? 'green' : 'red'} variant="light">
+                                {isCorrect ? '✓ 正确' : '✗ 错误'}
+                              </Badge>
+                            )}
+                          </div>
+                          <Text size="md" fw={500}>{question.stem}</Text>
+                          <div className="mt-2">{renderQuestion(question)}</div>
+                          <div className="mt-2 space-y-1.5">
+                            <div className="p-2 bg-gray-50 rounded">
+                              <Text size="xs" fw={500} className="mb-0.5">您的答案：</Text>
+                              <Text size="xs" c={isCorrect ? 'green' : 'red'}>
+                                {formatUserAnswer(userAnswer)}
+                              </Text>
+                            </div>
+                            {correctAnswer !== null && (
+                              <div className="p-2 bg-green-50 rounded">
+                                <Text size="xs" fw={500} className="mb-0.5">正确答案：</Text>
+                                <Text size="xs" c="green">{correctAnswer}</Text>
+                              </div>
+                            )}
+                          </div>
+                          {question.answerExplanation && (
+                            <div className="mt-2 p-2 bg-blue-50 rounded">
+                              <Text size="xs" fw={500} className="mb-1">答案解析：</Text>
+                              <Text size="xs">{question.answerExplanation}</Text>
+                            </div>
+                          )}
+                        </Stack>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </Card>
+          )}
+          
+          {showQuestions && needsPaymentAfterExam && (
+            <Card shadow="sm" padding="md" radius="md" withBorder className="mt-4">
+              <div className="text-center py-4">
+                <Button
+                  size="lg"
+                  color="blue"
+                  onClick={() => {
+                    if (onExamComplete) {
+                      onExamComplete();
+                    }
+                  }}
+                >
+                  下一步：前往支付
+                </Button>
+              </div>
+            </Card>
+          )}
+          {showQuestions && !needsPaymentAfterExam && (
+            <Card shadow="sm" padding="md" radius="md" withBorder className="mt-4">
+              <div className="text-center py-4">
+                <Button
+                  size="lg"
+                  variant="light"
+                  onClick={() => {
+                    if (onExamComplete) {
+                      onExamComplete();
+                    }
+                  }}
+                >
+                  完成
+                </Button>
+              </div>
+            </Card>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 考试进行中页面（简化版，完整逻辑参考 office 版本）
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <div className="max-w-6xl mx-auto px-8 py-8">
+        <div className="bg-white rounded-lg shadow-sm p-6 mb-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <Button
+                variant="subtle"
+                onClick={() => navigate(-1)}
+                leftSection={<ArrowLeft className="w-4 h-4" />}
+              >
+                返回
+              </Button>
+              <div>
+                <Text fw={500} size="lg">考试进行中</Text>
+                <Text size="sm" c="dimmed">
+                  第 {currentQuestionIndex + 1} / {questions.length} 题
+                </Text>
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              <Group gap="xs">
+                <Clock className="w-5 h-5 text-red-500" />
+                <Text fw={600} size="lg" c={timeRemaining < 300 ? 'red' : 'dark'}>
+                  {formatTime(timeRemaining)}
+                </Text>
+              </Group>
+              <Button
+                color="red"
+                onClick={() => setShowSubmitModal(true)}
+                disabled={isSubmitting}
+              >
+                交卷
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {currentQuestion && (
+        <Card shadow="sm" padding="lg" radius="md" withBorder className="mb-6">
+          <Stack gap="md">
+            <div className="flex items-start justify-between">
+              <div className="flex-1">
+                <div className="flex items-center gap-3 mb-4">
+                  <Badge size="lg" variant="light">第 {currentQuestionIndex + 1} 题</Badge>
+                  <Badge size="lg" color="blue" variant="light">
+                    {currentQuestion.type === 0 && '单选题'}
+                    {currentQuestion.type === 1 && '多选题'}
+                    {currentQuestion.type === 2 && '判断题'}
+                    {currentQuestion.type === 3 && '填空题'}
+                    {currentQuestion.type === 4 && '简答题'}
+                  </Badge>
+                  <Badge size="lg" color="gray" variant="light">
+                    {questionScores[currentQuestion.id] || currentQuestion.scoreDefault || 1} 分
+                  </Badge>
+                </div>
+                <Text size="lg" fw={500} className="mb-4">{currentQuestion.stem}</Text>
+              </div>
+            </div>
+
+            <div className="mt-4">{renderQuestion(currentQuestion)}</div>
+          </Stack>
+        </Card>
+        )}
+
+        <div className="flex items-center justify-between bg-white rounded-lg shadow-sm p-4">
+          <Button
+            variant="light"
+            onClick={() => setCurrentQuestionIndex((prev) => Math.max(0, prev - 1))}
+            disabled={currentQuestionIndex === 0}
+          >
+            上一题
+          </Button>
+          
+          <div className="flex gap-2">
+            {questions.map((_, index) => (
+              <Button
+                key={index}
+                variant={index === currentQuestionIndex ? 'filled' : 'light'}
+                size="xs"
+                onClick={() => setCurrentQuestionIndex(index)}
+              >
+                {index + 1}
+              </Button>
+            ))}
+          </div>
+
+          <Button
+            variant="light"
+            onClick={() => setCurrentQuestionIndex((prev) => Math.min(questions.length - 1, prev + 1))}
+            disabled={currentQuestionIndex === questions.length - 1}
+          >
+            下一题
+          </Button>
+        </div>
+
+        <Modal
+          opened={showSubmitModal}
+          onClose={() => setShowSubmitModal(false)}
+          title="确认交卷"
+          centered
+        >
+          <Stack gap="md">
+            <Text>确定要交卷吗？交卷后将无法继续答题。</Text>
+            <Group justify="flex-end">
+              <Button variant="light" onClick={() => setShowSubmitModal(false)}>
+                取消
+              </Button>
+              <Button color="red" onClick={handleSubmitExam} loading={isSubmitting}>
+                确认交卷
+              </Button>
+            </Group>
+          </Stack>
+        </Modal>
+      </div>
+    </div>
+  );
+}

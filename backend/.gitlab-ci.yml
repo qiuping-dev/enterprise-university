@@ -1,0 +1,64 @@
+stages:
+  - test
+
+deploy-dev:
+  stage: test
+  tags:
+    - deploy
+  # 删除 image 行（shell 不支持）
+  resource_group: $CI_COMMIT_REF_SLUG
+  interruptible: true
+
+  variables:
+    HOST: "8.163.34.148"
+    # 使用 Runner 主机的全局 .m2 目录（避免重复下载依赖）
+    MAVEN_OPTS: "-Dmaven.repo.local=/home/gitlab-runner/.m2/repository"
+
+  # 移除 cache（shell 模式下不需要）
+  # cache: ...
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "pre"'
+      when: on_success
+    - when: never
+
+  script:
+    - echo "Build project on branch [$CI_COMMIT_BRANCH]"
+    - echo "Java version:" && java -version
+    - echo "Maven version:" && mvn -v
+
+    - cd coder-starter
+    - mvn clean package -DskipTests
+
+    - mkdir -p deploy/config deploy/logs
+    - cp target/*.jar deploy/app.jar
+
+    - |
+      if [ -f src/main/resources/application.yml ]; then
+        cp src/main/resources/application.yml deploy/config/
+      fi
+      if [ -f src/main/resources/application-prod.yml ]; then
+        cp src/main/resources/application-prod.yml deploy/config/
+      fi
+
+    # 部署到目标服务器
+    - echo "Creating remote directory structure..."
+    - sshpass -p iwBcR4jA98TmkPK2KnGc ssh -o StrictHostKeyChecking=no corporate-advisory-api-wcu@$HOST "mkdir -p /home/corporate-advisory-api-wcu/htdocs/api.wcu.corporate-advisory.cn/{config,logs}"
+
+    - echo "Deploying JAR file..."
+    - rsync -avz deploy/app.jar -e "sshpass -p iwBcR4jA98TmkPK2KnGc ssh -o StrictHostKeyChecking=no" corporate-advisory-api-wcu@$HOST:/home/corporate-advisory-api-wcu/htdocs/api.wcu.corporate-advisory.cn/
+
+    - echo "Deploying config files..."
+    - rsync -avz --ignore-existing deploy/config/ -e "sshpass -p iwBcR4jA98TmkPK2KnGc ssh -o StrictHostKeyChecking=no" corporate-advisory-api-wcu@$HOST:/home/corporate-advisory-api-wcu/htdocs/api.wcu.corporate-advisory.cn/config/
+
+    - echo "Restarting service via systemd..."
+    - sshpass -p iwBcR4jA98TmkPK2KnGc ssh -o StrictHostKeyChecking=no corporate-advisory-api-wcu@$HOST "sudo systemctl restart wcu-api.service"
+
+    - echo "Checking service status..."
+    - sshpass -p iwBcR4jA98TmkPK2KnGc ssh -o StrictHostKeyChecking=no corporate-advisory-api-wcu@$HOST "systemctl status wcu-api.service --no-pager"
+
+    - echo "Deployment completed successfully"
+
+  after_script:
+    - echo "清理构建目录..."
+    - rm -rf "$CI_PROJECT_DIR"/*

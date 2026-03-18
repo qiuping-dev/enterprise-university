@@ -1,0 +1,42 @@
+# Git属性配置文件
+# 统一处理空格和换行符，避免空格变化导致代码变更
+
+# Java源文件：统一使用LF换行符，忽略尾随空格
+*.java text eol=lf -trailing-space -space-before-tab
+
+# 配置文件：统一使用LF换行符
+*.yml text eol=lf
+*.yaml text eol=lf
+*.properties text eol=lf
+*.xml text eol=lf
+*.json text eol=lf
+
+# 脚本文件：统一使用LF换行符
+*.bat text eol=crlf
+*.ps1 text eol=lf
+*.sh text eol=lf
+
+# 文档文件：统一使用LF换行符
+*.md text eol=lf
+*.txt text eol=lf
+
+# 其他文本文件：统一使用LF换行符
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+
+# 二进制文件
+*.class binary
+*.jar binary
+*.war binary
+*.ear binary
+*.zip binary
+*.tar binary
+*.gz binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+
+

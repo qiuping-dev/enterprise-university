@@ -1,0 +1,43 @@
+stages:
+  - test
+
+# 公共配置模板（移除 image）
+.deploy-template:
+  stage: test
+  tags:
+    - deploy
+  resource_group: $CI_COMMIT_REF_SLUG
+  interruptible: true
+
+  variables:
+    HOST: "8.163.34.148"
+
+  # 移除所有 APT 源修改和依赖安装
+  before_script:
+    - echo "Build project on branch [$CI_COMMIT_BRANCH]"
+    - echo "Node version:" && node -v
+    - echo "pnpm version:" && pnpm -v
+    - echo "Install dependencies"
+    - pnpm install --no-frozen-lockfile --registry=https://registry.npmmirror.com
+
+  after_script:
+    - echo "清理构建目录..."
+    - rm -rf "$CI_PROJECT_DIR"/*
+
+# pro 分支部署
+deploy-pro:
+  extends: .deploy-template
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "Rose"'
+      when: on_success
+    - when: never
+
+  script:
+    - pnpm run build:prod
+    - echo "Deploy user.wcu.corporate-advisory.cn"
+    - rsync -avz --delete apps/user/dist/ -e "sshpass -p mEEcvBu1xkqkUPwpqWcA ssh -o StrictHostKeyChecking=no" corporate-advisory-user-wcu@8.163.34.148:/home/corporate-advisory-user-wcu/htdocs/user.wcu.corporate-advisory.cn
+    - echo "Deploy admin.wcu.corporate-advisory.cn"
+    - rsync -avz --delete apps/admin/dist/ -e "sshpass -p Ts4xF3aCjg99vgDUOcSy ssh -o StrictHostKeyChecking=no" corporate-advisory-admin-wcu@8.163.34.148:/home/corporate-advisory-admin-wcu/htdocs/admin.wcu.corporate-advisory.cn
+    - echo "Deploy company.wcu.corporate-advisory.cn"
+    - rsync -avz --delete apps/company/dist/ -e "sshpass -p 3AEz6N7CyPGFifYkrLdO ssh -o StrictHostKeyChecking=no" corporate-advisory-company-wcu@8.163.34.148:/home/corporate-advisory-company-wcu/htdocs/company.wcu.corporate-advisory.cn

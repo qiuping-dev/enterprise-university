@@ -1,0 +1,4 @@
+# Copy this file to application-local.properties for local secrets.
+OCR_ACCESS_KEY_ID=
+OCR_ACCESS_KEY_SECRET=
+OCR_ENDPOINT=ocr-api.cn-hangzhou.aliyuncs.com

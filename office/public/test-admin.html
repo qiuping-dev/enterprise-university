@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>管理后台测试工具</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #1890ff;
+            margin-top: 0;
+        }
+        .section {
+            margin: 20px 0;
+            padding: 20px;
+            background: #fafafa;
+            border-radius: 6px;
+        }
+        .section h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: #333;
+        }
+        button {
+            background: #1890ff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+            margin: 5px;
+            transition: all 0.3s;
+        }
+        button:hover {
+            background: #40a9ff;
+        }
+        button.danger {
+            background: #ff4d4f;
+        }
+        button.danger:hover {
+            background: #ff7875;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        .status.success {
+            background: #f6ffed;
+            border: 1px solid #b7eb8f;
+            color: #52c41a;
+        }
+        .status.error {
+            background: #fff1f0;
+            border: 1px solid #ffccc7;
+            color: #ff4d4f;
+        }
+        .status.info {
+            background: #e6f7ff;
+            border: 1px solid #91d5ff;
+            color: #1890ff;
+        }
+        a {
+            color: #1890ff;
+            text-decoration: none;
+        }
+        a:hover {
+            text-decoration: underline;
+        }
+        code {
+            background: #f0f0f0;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: 'Courier New', monospace;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🎯 管理后台测试工具</h1>
+        <p>这个工具可以帮助你快速测试管理后台的登录功能。</p>
+
+        <div class="section">
+            <h2>📋 当前状态</h2>
+            <div id="status" class="status info">
+                检查中...
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>🔐 登录操作</h2>
+            <button onclick="quickLogin()">快速登录</button>
+            <button onclick="logout()" class="danger">退出登录</button>
+            <p style="margin-top: 15px; color: #666; font-size: 14px;">
+                快速登录会在 localStorage 中设置一个临时 token，让你可以访问管理后台。
+            </p>
+        </div>
+
+        <div class="section">
+            <h2>🚀 快速导航</h2>
+            <div style="display: flex; flex-wrap: wrap; gap: 10px;">
+                <a href="/" target="_blank">
+                    <button>客户端首页</button>
+                </a>
+                <a href="/tac" target="_blank">
+                    <button>TAC 页面</button>
+                </a>
+                <a href="/registration" target="_blank">
+                    <button>注册页面</button>
+                </a>
+                <a href="/admin/login" target="_blank">
+                    <button>管理后台登录</button>
+                </a>
+                <a href="/admin/dashboard" target="_blank">
+                    <button>管理后台仪表盘</button>
+                </a>
+            </div>
+        </div>
+
+        <div class="section">
+            <h2>📝 使用说明</h2>
+            <ol style="line-height: 1.8;">
+                <li>点击 <strong>"快速登录"</strong> 按钮设置登录状态</li>
+                <li>访问 <a href="/admin/dashboard" target="_blank">管理后台仪表盘</a></li>
+                <li>浏览各个管理页面测试功能</li>
+                <li>测试完成后点击 <strong>"退出登录"</strong> 清除状态</li>
+            </ol>
+            <p style="color: #666; font-size: 14px; margin-top: 15px;">
+                💡 提示：实际项目中需要连接真实的后端 API 进行登录验证。
+            </p>
+        </div>
+
+        <div class="section">
+            <h2>🛠️ 开发者工具</h2>
+            <p>在浏览器控制台执行以下命令：</p>
+            <p><code>localStorage.setItem('admin_token', 'your_token')</code> - 设置 token</p>
+            <p><code>localStorage.getItem('admin_token')</code> - 查看 token</p>
+            <p><code>localStorage.removeItem('admin_token')</code> - 清除 token</p>
+        </div>
+    </div>
+
+    <script>
+        function checkStatus() {
+            const token = localStorage.getItem('admin_token');
+            const statusDiv = document.getElementById('status');
+            
+            if (token) {
+                statusDiv.className = 'status success';
+                statusDiv.innerHTML = `✅ 已登录<br><small>Token: ${token.substring(0, 30)}...</small>`;
+            } else {
+                statusDiv.className = 'status error';
+                statusDiv.innerHTML = '❌ 未登录';
+            }
+        }
+
+        function quickLogin() {
+            const token = 'temp_admin_token_' + Date.now();
+            localStorage.setItem('admin_token', token);
+            alert('✅ 登录成功！\n\n现在你可以访问管理后台了。');
+            checkStatus();
+        }
+
+        function logout() {
+            localStorage.removeItem('admin_token');
+            alert('✅ 已退出登录！');
+            checkStatus();
+        }
+
+        // 页面加载时检查状态
+        checkStatus();
+        
+        // 每秒检查一次状态（以防在其他标签页中改变）
+        setInterval(checkStatus, 1000);
+    </script>
+</body>
+</html>
+

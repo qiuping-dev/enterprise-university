@@ -1,0 +1,51 @@
+# Git backup (temp)
+.git_backup/
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+target/
+*.class
+*.jar
+
+# Environment files (contain secrets)
+.env
+.env.*
+!.env.example
+
+# Java/Spring config with secrets
+application-dev.yml
+application-prod.yml
+application-test.yml
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.swp
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Temp
+tmp/
+
+# Spring config with secrets
+**/application.yml
+**/application-*.yml
+
+# Large video files
+*.mp4
+
+# Lock files (optional, keep if needed)
+# package-lock.json
+# pnpm-lock.yaml

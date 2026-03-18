@@ -1,0 +1,66 @@
+stages:
+  - test
+
+before_script:
+  # 将构建步骤提取到 before_script，供所有作业共享
+  - echo "Build project on branch [$CI_COMMIT_BRANCH]"
+  - echo "Node version:" && node -v
+  - echo "pnpm version:" && pnpm -v
+  - pnpm install --no-frozen-lockfile --registry=https://registry.npmmirror.com
+  - pnpm build --mode=production # 统一使用 production 模式进行构建
+
+build-accounts-primary:
+  stage: test
+  tags:
+    - deploy
+  resource_group: $CI_COMMIT_REF_SLUG-primary
+  interruptible: true
+
+  variables:
+    HOST: "8.163.35.194"
+    USER: "corporate-advisory-wcu"
+    PASSWORD: "2tgaco03DYGLZFIyfFP4"
+    SITE: "wcu.corporate-advisory.cn"
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "Rose"'
+      when: on_success
+    - when: never
+
+  script:
+    - echo "Deploying build/ to $SITE on primary host $HOST"
+    - |
+      rsync -avz --delete build/ \
+         -e "sshpass -p $PASSWORD ssh -o StrictHostKeyChecking=no" \
+         $USER@$HOST:/home/$USER/htdocs/$SITE
+
+  after_script:
+    - echo "Primary deployment to $SITE ($HOST) completed."
+
+build-accounts-secondary:
+  stage: test
+  tags:
+    - deploy
+  resource_group: $CI_COMMIT_REF_SLUG-secondary
+  interruptible: true
+
+  variables:
+    HOST: "103.76.88.125"
+    USER: "corporate-advisory-wcu" # 使用您提供的新信息
+    PASSWORD: "7QOtOmbnqFsYsGcTYR0n" # 使用您提供的新信息
+    SITE: "wcu.corporate-advisory.com" # 使用您提供的新信息
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "Rose"'
+      when: on_success
+    - when: never
+
+  script:
+    - echo "Deploying build/ to $SITE on secondary host $HOST"
+    - |
+      rsync -avz --delete build/ \
+         -e "sshpass -p $PASSWORD ssh -o StrictHostKeyChecking=no" \
+         $USER@$HOST:/home/$USER/htdocs/$SITE
+
+  after_script:
+    - echo "Secondary deployment to $SITE ($HOST) completed."

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="404" viewBox="0 0 410 404">
+  <defs>
+    <linearGradient id="vite-grad" x1="6.57%" x2="88.42%" y1="20.35%" y2="80.28%">
+      <stop stop-color="#41D1FF" offset="0%" />
+      <stop stop-color="#BD34FE" offset="45%" />
+      <stop stop-color="#FFEA83" offset="100%" />
+    </linearGradient>
+  </defs>
+  <path
+    fill="url(#vite-grad)"
+    d="M399.88 43.84 215.03 389.5c-5.6 10.27-20.5 10.44-26.35.3L9.59 43.84C3.44 33.05 12.93 19.5 25.13 21.78L204.8 55.5a15 15 0 0 0 5.39 0l179.68-33.72c12.19-2.28 21.69 11.27 15.52 22.06Z"
+  />
+  <path
+    fill="#ffffff"
+    d="M273.45 0 166.8 20.63 258.12 42.8l-25.34 69.34 106.66-20.63-91.33-22.17L273.45 0Z"
+  />
+</svg>
+
